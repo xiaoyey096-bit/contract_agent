@@ -8,10 +8,14 @@ schema = """
 create extension if not exists vector;
 create table if not exists contracts(id int primary key,code text unique,name text,year int,terms text,department text,amount_cents bigint);
 create table if not exists metadata(code text primary key,kind text,description text,aliases text[],embedding vector(1024),indexed text);
-create table if not exists sessions(sid text primary key,version int default 1,state jsonb);
-create table if not exists messages(sid text references sessions,v int,question text,reply text,primary key(sid,v));
+create table if not exists sessions(sid text primary key,version int default 1,state jsonb,title text default '',created_at timestamptz default now(),updated_at timestamptz default now());
+create table if not exists messages(sid text references sessions,v int,question text,reply text,created_at timestamptz default now(),primary key(sid,v));
 create table if not exists snapshots(id text primary key,sid text references sessions,ids int[],expires timestamptz default now()+interval '30 minutes');
 create table if not exists downloads(id text primary key,sid text references sessions, snapshot text references snapshots, ext text);
+alter table sessions add column if not exists title text default '';
+alter table sessions add column if not exists created_at timestamptz default now();
+alter table sessions add column if not exists updated_at timestamptz default now();
+alter table messages add column if not exists created_at timestamptz default now();
 """
 
 

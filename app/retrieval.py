@@ -55,6 +55,7 @@ def encode(items):
     return (vectors / np.linalg.norm(vectors, axis=1, keepdims=True)).tolist()
 
 
+@lru_cache(1)
 def catalog():
     with engine.connect() as c:
         return c.execute(
@@ -84,6 +85,8 @@ def index():
                     for (k, d, r), v in zip(batch, vectors, strict=True)
                 ],
             )
+    catalog.cache_clear()
+    retrieve.cache_clear()
     print("indexed", len(pending))
 
 

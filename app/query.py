@@ -1,6 +1,6 @@
 from uuid import uuid4
 
-from sqlalchemy import column, select, table, text
+from sqlalchemy import column, func, select, table, text
 
 from app.db import engine
 
@@ -50,6 +50,40 @@ def aggregate_database():
             text("select count(*), coalesce(sum(amount_cents), 0) from contracts")
         ).one()
     return dict(total=int(total), amount_cents=int(amount))
+
+
+GROUP_BY_FIELDS = {"department", "year", "terms"}
+
+
+def group_aggregate(sid: str, state: dict, group_by: str, scope: str) -> list[dict]:
+    if group_by not in GROUP_BY_FIELDS:
+        raise ValueError("不支持的分组字段")
+    cols = contracts.c
+    col = cols[group_by]
+    stmt = select(
+        col, func.count(), func.coalesce(func.sum(cols.amount_cents), 0)
+    ).group_by(col).order_by(func.count().desc(), col.asc())
+    with engine.connect() as c:
+        if scope == "current_result":
+            rid = state.get("result_id")
+            if not rid:
+                raise ValueError("当前没有可统计的查询结果")
+            ids = c.scalar(
+                text(
+                    "select ids from snapshots where sid=:s and id=:r and expires>now()"
+                ),
+                dict(s=sid, r=rid),
+            )
+            if ids is None:
+                raise ValueError("快照不可用或已过期，请重新查询")
+            if not ids:
+                return []
+            stmt = stmt.where(cols.id.in_(ids))
+        rows_data = c.execute(stmt).all()
+    return [
+        {"key": str(k), "total": int(cnt), "amount_cents": int(amt)}
+        for k, cnt, amt in rows_data
+    ]
 
 
 def rows(sid, rid, page=None):

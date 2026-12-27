@@ -1,7 +1,9 @@
 """Strict model adapter for ContractMind V2. Credentials never enter public data."""
 
 import ast
+import contextvars
 import json
+import logging
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -9,8 +11,26 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+logger = logging.getLogger("contractmind.model")
+_usage_var: contextvars.ContextVar[dict[str, int] | None] = contextvars.ContextVar(
+    "contractmind_usage", default=None
+)
+
+
+def reset_usage() -> None:
+    _usage_var.set({"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+
+
+def get_usage() -> dict[str, int]:
+    cur = _usage_var.get()
+    if cur is None:
+        return {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    return dict(cur)
+
+
 BUDGET = 32768 - 4096 - 2048
 Department = Literal["销售部", "采购部", "技术部", "财务部"]
+GroupBy = Literal["department", "year", "terms"]
 FieldName = Literal[
     "years",
     "exclude_years",
@@ -70,11 +90,33 @@ class TaskSpec(BaseModel):
     action: Action
     metric: Literal["count", "sum_amount"] | None
     scope: Literal["current_result", "database", "both", "ambiguous"] | None
+    group_by: GroupBy | None = None
     patch: Patch
     clear: list[FieldName]
     replace: bool
     append: bool
     answer: str
+
+    @field_validator("group_by", mode="before")
+    @classmethod
+    def normalize_group_by(cls, value):
+        if value is None or value == "":
+            return None
+        aliases = {
+            "department": "department",
+            "dept": "department",
+            "部门": "department",
+            "所属部门": "department",
+            "year": "year",
+            "years": "year",
+            "年份": "year",
+            "签订年份": "year",
+            "terms": "terms",
+            "term": "terms",
+            "账期": "terms",
+            "付款条件": "terms",
+        }
+        return aliases.get(str(value).strip().lower() if isinstance(value, str) else value, value)
 
     @field_validator("action", mode="before")
     @classmethod
@@ -200,15 +242,29 @@ def _chat(request: dict) -> dict:
                 },
             )
             response.raise_for_status()
-            choice = response.json()["choices"][0]
+            payload = response.json()
+            usage = payload.get("usage")
+            if isinstance(usage, dict):
+                cur = _usage_var.get()
+                if cur is None:
+                    cur = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+                    _usage_var.set(cur)
+                for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    v = usage.get(k)
+                    if isinstance(v, int) and not isinstance(v, bool):
+                        cur[k] += v
+            choice = payload["choices"][0]
             content = choice["message"]["content"]
             if choice.get("finish_reason", "stop") != "stop" or key in content:
+                logger.warning("model_invalid_completion finish_reason=%s", choice.get("finish_reason"))
                 raise ValueError
             result = json.loads(content)
             if isinstance(result, dict):
                 return result
-    except Exception:
-        pass
+    except httpx.HTTPStatusError as exc:
+        logger.warning("model_http_error status=%s", exc.response.status_code)
+    except Exception as exc:
+        logger.warning("model_call_error type=%s", type(exc).__name__)
     raise ValueError("模型调用失败")
 
 
@@ -223,10 +279,13 @@ def _normalize_raw(raw: dict) -> dict:
             data["metric"] = "count"
     data.setdefault("metric", None)
     data.setdefault("scope", None)
+    data.setdefault("group_by", None)
     if data.get("metric") is None:
         data["metric"] = None
     if data.get("scope") is None:
         data["scope"] = None
+    if data.get("group_by") is None:
+        data["group_by"] = None
     data.setdefault("answer", "")
     if data.get("answer") is None:
         data["answer"] = ""
@@ -277,13 +336,13 @@ def extract(request: dict) -> dict:
         action = task.action
         patch = task.patch.model_dump(exclude_unset=True, exclude_none=True)
         clear = list(dict.fromkeys(task.clear))
-        metric, scope = task.metric, task.scope
+        metric, scope, group_by = task.metric, task.scope, task.group_by
 
         if action == "aggregate":
             if metric is None:
                 raise ValueError
         else:
-            metric, scope = None, None
+            metric, scope, group_by = None, None, None
 
         if action in ("explain", "clarify", "refuse", "reset"):
             patch, clear = {}, []
@@ -299,7 +358,7 @@ def extract(request: dict) -> dict:
             task.replace = False
         if "years" not in patch:
             task.append = False
-        return {
+        out = {
             "action": action,
             "metric": metric,
             "scope": scope,
@@ -309,6 +368,9 @@ def extract(request: dict) -> dict:
             "append": task.append,
             "answer": task.answer,
         }
+        if group_by is not None:
+            out["group_by"] = group_by
+        return out
     except Exception:
         pass
     raise ValueError("模型调用或结构化校验失败")

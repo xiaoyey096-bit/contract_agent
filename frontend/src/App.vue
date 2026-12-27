@@ -1,100 +1,229 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Layers, Plus, MessagesSquare, Sparkles, ArrowUp, ArrowUpRight, ChevronLeft, ChevronRight, Download, SlidersHorizontal, Table2, FileSearch, Terminal, ChartNoAxesColumn, Files } from 'lucide-vue-next'
-import { steps, money, labels, useWorkspace } from './workspace'
+import {
+  Layers,
+  Plus,
+  MessagesSquare,
+  Sparkles,
+  ArrowUp,
+  ArrowUpRight,
+  Download,
+  SlidersHorizontal,
+  Clock,
+  Activity,
+} from 'lucide-vue-next'
+import { steps, labels, formatTime, useWorkspace, type Trace } from './workspace'
 
-const {sessions,selected,creating,failure,current:s,create,send,go}=useWorkspace()
-const filters=computed(()=>labels(s.value.result?.filters))
-const pages=computed(()=>Math.max(1,Math.ceil((s.value.result?.total??0)/20)))
-const locked=computed(()=>!s.value.sid||s.value.busy||s.value.pending)
-const feed=ref<HTMLElement>()
-watch(()=>[selected.value,s.value.messages.length,s.value.busy],()=>{
-  if(feed.value) feed.value.scrollTop=feed.value.scrollHeight
-},{flush:'post'})
-function keydown(event:KeyboardEvent){
-  if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){
+const {
+  sessions,
+  selected,
+  creating,
+  loadingSession,
+  failure,
+  current: s,
+  init,
+  create,
+  selectSession,
+  send,
+} = useWorkspace()
+
+const filterLabels = computed(() => labels(s.value.filters))
+const locked = computed(() => !s.value.sid || s.value.busy || s.value.pending || loadingSession.value)
+const feed = ref<HTMLElement>()
+
+watch(
+  () => [selected.value, s.value.messages.length, s.value.busy],
+  () => {
+    if (feed.value) feed.value.scrollTop = feed.value.scrollHeight
+  },
+  { flush: 'post' },
+)
+
+function keydown(event: KeyboardEvent) {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     event.preventDefault()
-    if(!locked.value) send()
+    if (!locked.value) send()
   }
 }
-onMounted(create)
+
+function onSelectChange(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  selectSession(value)
+}
+
+function budgetLimit(trace: Trace): number {
+  return trace.budget || 26624
+}
+
+function budgetPct(trace: Trace): number {
+  return Math.min(100, Math.round((trace.tokens / budgetLimit(trace)) * 100))
+}
+
+onMounted(init)
 </script>
 
 <template>
-  <header>
-    <div class="brand"><i><Layers :size="24"/></i>契数 <span>合同智能问数</span></div>
-    <nav>
-      <MessagesSquare/>
-      <select aria-label="切换会话" v-model="selected" :disabled="creating">
-        <option v-for="item in sessions" :key="item.sid" :value="item.sid">{{ item.title }}</option>
-      </select>
-      <button class="primary" :disabled="creating" @click="create"><Plus/>新建会话</button>
-    </nav>
-  </header>
-  <div v-if="failure" role="alert">{{failure}} <button @click="create">重试</button></div>
-  <main>
-    <section class="chat">
-      <h2><Sparkles/>智能对话 <small>{{creating?'正在连接…':`${s.messages.filter(m=>m.user).length} 轮对话`}}</small></h2>
-      <div class="feed" ref="feed" aria-live="polite">
-        <div class="intro" v-if="!s.messages.length">
-          <i><Sparkles :size="26"/></i>
-          <h1>想查哪些合同？</h1>
-          <p>用一句话开始查询，再逐步补充筛选条件。</p>
+  <div class="shell">
+    <header>
+      <div class="brand">
+        <i><Layers :size="20" /></i>
+        <strong>契数</strong>
+        <span>合同智能问数</span>
+      </div>
+      <nav>
+        <MessagesSquare />
+        <select
+          aria-label="切换会话"
+          :value="selected"
+          :disabled="creating || loadingSession"
+          @change="onSelectChange"
+        >
+          <option v-for="item in sessions" :key="item.sid" :value="item.sid">
+            {{ item.title }}（{{ item.turnCount }} 轮）
+          </option>
+        </select>
+        <button class="primary" :disabled="creating" @click="create">
+          <Plus />新建会话
+        </button>
+      </nav>
+    </header>
+
+    <div v-if="failure" role="alert" class="alert">
+      {{ failure }}
+      <button @click="create">重试</button>
+    </div>
+
+    <main class="chat-stage">
+      <div class="memory-bar" aria-label="当前记忆状态">
+        <div class="memory-filters">
+          <strong><SlidersHorizontal />当前筛选</strong>
+          <span v-if="!filterLabels.length" class="muted">暂无筛选条件</span>
+          <em v-for="item in filterLabels" :key="item">{{ item }}</em>
         </div>
-        <details class="steps" :open="true">
-          <summary>四步查询示例</summary>
-          <button v-for="(step,index) in steps" :key="step" :aria-label="step" :disabled="locked" @click="send(step)">
-            <b>0{{index+1}}</b>{{step}}<ArrowUpRight/>
+        <div class="memory-right">
+          <span v-if="s.resultId" class="hit-badge">命中 {{ s.total.toLocaleString() }} 份</span>
+          <button
+            v-if="s.resultId && s.total > 0"
+            class="export-btn"
+            :disabled="locked"
+            @click="send('把这些合同导出为Excel')"
+          >
+            <Download />导出 Excel
           </button>
-        </details>
-        <article v-for="(msg,index) in s.messages" :key="index" :class="{user:msg.user,error:msg.error}">
-          <Sparkles v-if="!msg.user"/><div>{{msg.text}}<a v-if="msg.url" :href="msg.url" download><Download/>下载文件</a></div>
+        </div>
+      </div>
+
+      <div class="feed" ref="feed" aria-live="polite">
+        <div class="intro" v-if="!s.messages.length && !loadingSession">
+          <i><Sparkles :size="24" /></i>
+          <h1>ContractMind 智能合同问数</h1>
+          <p>支持多轮条件追问、32K 有限上下文记忆、按需知识召回与快照直接导出。</p>
+          <div class="steps">
+            <button
+              v-for="(step, index) in steps"
+              :key="step"
+              :aria-label="step"
+              :disabled="locked"
+              @click="send(step)"
+            >
+              <b>0{{ index + 1 }}</b>{{ step }}<ArrowUpRight />
+            </button>
+          </div>
+        </div>
+
+        <p v-if="loadingSession" class="status-hint">正在恢复历史对话记录…</p>
+
+        <article
+          v-for="(msg, index) in s.messages"
+          :key="index"
+          :class="{ user: msg.user, assistant: !msg.user, error: msg.error }"
+        >
+          <Sparkles v-if="!msg.user" class="avatar-icon" />
+          <div class="msg-col">
+            <div class="bubble">
+              <div class="msg-text">{{ msg.text }}</div>
+              <a v-if="msg.url" class="download-link" :href="msg.url" download>
+                <Download />下载文件
+              </a>
+            </div>
+            <div class="msg-footer">
+              <time v-if="msg.timestamp" :datetime="msg.timestamp">
+                <Clock />{{ formatTime(msg.timestamp) }}
+              </time>
+            </div>
+            <details v-if="msg.trace" class="turn-meta">
+              <summary><Activity />上下文与记忆追踪（调用模型 {{ msg.trace.model_calls }} 次 · {{ msg.trace.tokens.toLocaleString() }} / {{ budgetLimit(msg.trace).toLocaleString() }} 字节）</summary>
+              <div class="meta-body">
+                <div class="budget-row">
+                  <span>输入预算上界</span>
+                  <div class="budget-bar">
+                    <div class="budget-fill" :style="{ width: budgetPct(msg.trace) + '%' }"></div>
+                  </div>
+                  <strong>{{ budgetPct(msg.trace) }}%</strong>
+                </div>
+                <dl>
+                  <dt>运行模式</dt>
+                  <dd>{{ msg.trace.mode }}<template v-if="msg.trace.elapsed_ms != null"> · {{ msg.trace.elapsed_ms }} ms</template></dd>
+                  <dt>执行动作</dt>
+                  <dd>{{ msg.trace.action || '快速路径' }}<template v-if="msg.trace.hyde"> · 已触发 HyDE</template></dd>
+                  <dt>查询改写</dt>
+                  <dd>{{ msg.trace.rewritten || '—' }}</dd>
+                  <dt>模型调用</dt>
+                  <dd>
+                    {{ msg.trace.model_calls }} 次
+                    <template v-if="msg.trace.usage && msg.trace.usage.total_tokens > 0">
+                      （真实 Token：输入 {{ msg.trace.usage.prompt_tokens }} / 输出 {{ msg.trace.usage.completion_tokens }} / 合计 {{ msg.trace.usage.total_tokens }}）
+                    </template>
+                  </dd>
+                  <dt>窗口 / 游标</dt>
+                  <dd>最近 {{ msg.trace.window }} 条消息 · 摘要游标 {{ msg.trace.cursor }}</dd>
+                  <dt>召回字段</dt>
+                  <dd>{{ msg.trace.fields.length ? msg.trace.fields.join('、') : '—' }}</dd>
+                  <dt>召回规则</dt>
+                  <dd>{{ msg.trace.rules.length ? msg.trace.rules.join('；') : '—' }}</dd>
+                  <dt>增量摘要</dt>
+                  <dd>{{ msg.trace.summary || '（尚未触发摘要压缩）' }}</dd>
+                </dl>
+              </div>
+            </details>
+          </div>
         </article>
-        <p v-if="s.busy">正在处理…</p>
-        <div class="actions" v-else-if="s.pending">
+
+        <p v-if="s.busy" class="status-hint">正在理解与查询…</p>
+        <div class="confirm-bar" v-else-if="s.pending">
+          <span>检测到金额条件冲突，请确认是否替换原条件：</span>
           <button class="primary" @click="send('确认替换')">确认替换</button>
           <button @click="send('取消修改')">取消修改</button>
         </div>
       </div>
-      <div class="composer">
-        <textarea v-model="s.draft" aria-label="输入问题" :disabled="locked" :placeholder="s.pending?'请先确认是否修改条件':'输入合同查询需求…'" @keydown="keydown"></textarea>
-        <footer>Enter 发送 · Shift + Enter 换行<button class="primary" aria-label="发送" :disabled="locked||!s.draft.trim()" @click="send()"><ArrowUp/></button></footer>
+
+      <div v-if="s.messages.length" class="quick-steps" aria-label="快捷示例">
+        <button
+          v-for="(step, index) in steps"
+          :key="step"
+          :aria-label="step"
+          :disabled="locked"
+          @click="send(step)"
+        >
+          <b>0{{ index + 1 }}</b>{{ step }}
+        </button>
       </div>
-    </section>
-    <div class="data">
-      <section class="overview">
-        <div class="filters"><strong><SlidersHorizontal/>当前筛选条件</strong><span v-if="!filters.length">暂无筛选条件</span><em v-for="item in filters" :key="String(item)">{{item}}</em></div>
-        <div class="stats">
-          <div><Files/>匹配合同数<strong>{{s.result?.total.toLocaleString()??'—'}} <small>份</small></strong></div>
-          <div><ChartNoAxesColumn/>合同总金额（元）<strong>{{s.result?'¥'+money(s.result.amount_cents):'—'}}</strong></div>
-        </div>
-      </section>
-      <section class="results">
-        <h2><Table2/>合同明细 <div class="actions">
-          <button v-for="fmt in ['CSV','Excel']" :key="fmt" :disabled="locked||!s.result?.total" @click="send(`把这些合同导出为${fmt}`)"><Download/>{{fmt}}</button>
-        </div></h2>
-        <div class="scroll" :key="s.sid+'-'+s.page+'-'+s.result?.result_id">
-          <table>
-            <thead><tr><th>合同编号</th><th>合同名称</th><th>年份</th><th>账期</th><th>部门</th><th>金额（元）</th></tr></thead>
-            <tbody><tr v-for="r in s.rows" :key="r.id"><td>{{r.code}}</td><td>{{r.name}}</td><td>{{r.year}}</td><td>{{r.terms}}</td><td>{{r.department}}</td><td>{{money(r.amount_cents)}}</td></tr></tbody>
-          </table>
-          <div v-if="!s.rows.length" class="empty">
-            <FileSearch :size="46" stroke-width="1.4"/>
-            <strong>{{s.pageError||(s.busy?'正在查询…':s.result?'暂无匹配合同':'等待首次查询')}}</strong>
-            <button v-if="s.pageError" @click="go(s.page)">重新加载</button>
-            <span v-else>{{s.result?'可在对话中调整筛选条件':'发送问题后，合同明细将在这里显示'}}</span>
-          </div>
-        </div>
-        <footer>共 {{s.result?.total??0}} 条 · 每页 20 条<div class="actions">
-          <button aria-label="上一页" :disabled="s.busy||s.page<=1" @click="go(s.page-1)"><ChevronLeft/></button>
-          {{s.page}} / {{pages}}
-          <button aria-label="下一页" :disabled="s.busy||s.page>=pages" @click="go(s.page+1)"><ChevronRight/></button>
-        </div></footer>
-      </section>
-      <details class="debug"><summary><Terminal/>调试信息</summary>
-        <dl v-if="s.trace"><template v-for="(value,key) in s.trace" :key="key"><dt>{{key}}</dt><dd>{{Array.isArray(value)?value.join(' → ')||'—':value}}</dd></template></dl>
-        <p v-else>暂无请求记录</p>
-      </details>
-    </div>
-  </main>
+
+      <div class="composer">
+        <textarea
+          v-model="s.draft"
+          aria-label="输入问题"
+          :disabled="locked"
+          :placeholder="s.pending ? '请先点击确认替换或取消修改' : '输入合同查询、筛选、统计或导出需求…'"
+          @keydown="keydown"
+        ></textarea>
+        <footer>
+          <span>Enter 发送 · Shift + Enter 换行 · {{ s.turnCount }} 轮历史已持久化</span>
+          <button class="primary send-btn" aria-label="发送" :disabled="locked || !s.draft.trim()" @click="send()">
+            <ArrowUp />
+          </button>
+        </footer>
+      </div>
+    </main>
+  </div>
 </template>

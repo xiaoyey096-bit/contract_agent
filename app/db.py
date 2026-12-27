@@ -85,15 +85,101 @@ def save(sid, state, user, reply):
         version = state.pop("version")
         if not c.execute(
             text(
-                "update sessions set state=cast(:data as jsonb), version=version+1 where sid=:s and version=:v"
+                "update sessions set state=cast(:data as jsonb), version=version+1, "
+                "updated_at=now(), "
+                "title=case when coalesce(title, '')='' then :title else title end "
+                "where sid=:s and version=:v"
             ),
-            dict(s=sid, v=version, data=json.dumps(state)),
+            dict(s=sid, v=version, data=json.dumps(state), title=user[:24]),
         ).rowcount:
             raise ValueError("会话已更新，请重新提交")
-        c.execute(
-            text("insert into messages values (:s,:v,:u,:r)"),
+        created_at = c.scalar(
+            text(
+                "insert into messages(sid,v,question,reply) values (:s,:v,:u,:r) returning created_at"
+            ),
             dict(s=sid, v=version, u=user, r=reply),
         )
+    return created_at.isoformat() if created_at is not None else ""
+
+
+def list_sessions(limit: int = 30) -> list[dict]:
+    with engine.connect() as c:
+        rows = c.execute(
+            text(
+                """
+                select s.sid,
+                       coalesce(nullif(s.title, ''), '新会话') as title,
+                       s.updated_at,
+                       s.state,
+                       count(m.v) as turn_count
+                from sessions s
+                left join messages m on m.sid = s.sid
+                group by s.sid, s.title, s.updated_at, s.state
+                order by s.updated_at desc
+                limit :lim
+                """
+            ),
+            dict(lim=limit),
+        ).mappings()
+        return [
+            {
+                "sid": r["sid"],
+                "title": r["title"],
+                "updated_at": r["updated_at"].isoformat() if r["updated_at"] else "",
+                "turn_count": int(r["turn_count"]),
+                "filters": (r["state"] or {}).get("filters", {}),
+                "total": int((r["state"] or {}).get("total", 0)),
+            }
+            for r in rows
+        ]
+
+
+def get_session(sid: str) -> dict:
+    with engine.connect() as c:
+        row = (
+            c.execute(
+                text(
+                    """
+                    select sid,
+                           coalesce(nullif(title, ''), '新会话') as title,
+                           created_at,
+                           updated_at,
+                           state
+                    from sessions
+                    where sid=:s
+                    """
+                ),
+                dict(s=sid),
+            )
+            .mappings()
+            .first()
+        )
+        if not row:
+            raise ValueError("会话不存在")
+        msgs = c.execute(
+            text(
+                "select v, question, reply, created_at from messages where sid=:s order by v"
+            ),
+            dict(s=sid),
+        ).mappings()
+        return {
+            "sid": row["sid"],
+            "title": row["title"],
+            "created_at": row["created_at"].isoformat() if row["created_at"] else "",
+            "updated_at": row["updated_at"].isoformat() if row["updated_at"] else "",
+            "state": row["state"] or {},
+            "messages": [
+                {
+                    "v": int(m["v"]),
+                    "question": m["question"],
+                    "reply": m["reply"],
+                    "created_at": m["created_at"].isoformat()
+                    if m["created_at"]
+                    else "",
+                }
+                for m in msgs
+            ],
+        }
 
 
 def history(sid):

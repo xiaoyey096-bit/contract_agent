@@ -71,6 +71,25 @@ def test_reconcile_ignores_unconfirmed_model_clear():
     assert fixed["patch"] == {"exclude_years": [2025]}
 
 
+def test_reconcile_strips_hallucinated_amount_patch():
+    delta = {
+        "action": "filter_query",
+        "metric": None,
+        "scope": None,
+        "patch": {"department": "销售部", "min_cents": 10000002},
+        "clear": [],
+        "replace": False,
+        "append": False,
+        "answer": "",
+    }
+    fixed = reconcile(
+        delta,
+        "只要销售部",
+        {"filters": {"years": [2025], "terms": "NET30", "min_cents": 10000001}},
+    )
+    assert fixed["patch"] == {"department": "销售部"}
+
+
 def test_aggregate_does_not_change_snapshot(chat):
     r = chat("查询2025年的合同")
     first_result = r["result_id"]
@@ -126,3 +145,71 @@ def test_conflict_blocks_model_clear(chat):
     replaced = chat("确认替换")
     assert replaced["status"] == "ok" and replaced["total"] == 18
     assert replaced["filters"] == {"years": [2025], "max_cents": 4999999}
+
+
+def test_reinclude_after_exclude():
+    s = _state({"exclude_years": [2025], "exclude_departments": ["销售部"]})
+    y = merge(s["filters"], parse("查询2025年的合同", s))
+    assert y.get("years") == [2025]
+    assert "exclude_years" not in y
+    d = merge(y, parse("只要销售部", _state(y)))
+    assert d.get("department") == "销售部"
+    assert "exclude_departments" not in d
+
+
+def test_export_question_is_explain_not_export():
+    for q in ("导出上限是多少？", "怎么导出Excel？", "支持哪些导出格式？"):
+        p = parse(q, _state({"years": [2025]}))
+        assert p["action"] == "explain", q
+
+
+def test_full_snapshot_export_after_clear_year(chat):
+    chat("查询2025年的合同")
+    cleared = chat("不止2025年")
+    assert cleared["filters"] == {} and cleared["total"] == 1000
+    exp = chat("把这些合同导出为CSV")
+    assert exp["status"] == "ok" and exp["download"]
+    assert exp["trace"]["model_calls"] == 0
+
+
+def test_group_aggregate_keeps_snapshot(chat):
+    first = chat("查询2025年的合同")
+    rid = first["result_id"]
+    r = chat("按部门统计这些合同")
+    assert r["status"] == "ok" and r["result_id"] == rid
+    assert r["filters"] == {"years": [2025]}
+    assert r["answer"]["kind"] == "group_aggregate"
+    assert r["answer"]["group_by"] == "department"
+    assert sum(g["total"] for g in r["answer"]["groups"]) == 229
+    for dept in ("销售部", "采购部", "技术部", "财务部"):
+        assert dept in r["reply"]
+
+
+def test_sessions_and_health_api():
+    from fastapi.testclient import TestClient
+
+    from app.api import app
+
+    client = TestClient(app)
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    body = health.json()
+    assert body["postgres"] is True and body["redis"] is True
+    assert body["indexed_metadata"] > 0
+
+    sid = client.post("/api/sessions").json()["sid"]
+    res = client.post("/api/chat", json={"sid": sid, "text": "查询2025年的合同"})
+    assert res.status_code == 200
+    chat_data = res.json()
+    assert chat_data["timestamp"]
+    assert chat_data["trace"]["budget"] == 26624
+
+    listing = client.get("/api/sessions").json()["sessions"]
+    match = [item for item in listing if item["sid"] == sid]
+    assert match and match[0]["turn_count"] == 1
+
+    detail = client.get(f"/api/sessions/{sid}").json()
+    assert len(detail["messages"]) == 1
+    assert detail["messages"][0]["created_at"]
+    assert detail["messages"][0]["question"] == "查询2025年的合同"
+    assert detail["state"]["filters"] == {"years": [2025]}

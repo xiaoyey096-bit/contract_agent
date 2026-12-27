@@ -20,6 +20,7 @@ def new_task(action="filter_query"):
         "action": action,
         "metric": None,
         "scope": None,
+        "group_by": None,
         "patch": {},
         "clear": [],
         "replace": False,
@@ -53,14 +54,25 @@ def parse(text, state=None):
             "answer": "当前是只读问数助手，只支持查询、统计和导出，不能修改或作废合同。",
         }
     if re.search(
-        "什么意思|是什么|区别|解释|含义|哪个编码|按元还是按分|怎么存储|单位是什么", t
+        "什么意思|是什么|区别|解释|含义|哪个编码|按元还是按分|怎么存储|单位是什么|"
+        "导出上限|查询上限|导出限制|数量限制|上限是多少|限制是多少|怎么导出|如何导出|导出格式|支持.*格式|最多.*条",
+        t,
     ):
+        explain_ans = ""
+        if re.search("导出|格式|上限|限制|最多", t) and re.search("导出|csv|excel|xlsx|条", t):
+            explain_ans = (
+                "当前支持导出 CSV 和 Excel（XLSX）两种格式，单次查询与导出上限为 1000 条；"
+                "明确说“把这些合同导出来”会按最近查询快照直接导出，不调用大模型。"
+            )
+        elif re.search("付款|账期|net", t):
+            explain_ans = (
+                "付款条件约定何时付款，例如 NET30 表示约定起算日起 30 天内付款；"
+                "付款状态表示是否实际付款。"
+            )
         return {
             **out,
             "action": "explain",
-            "answer": "付款条件约定何时付款，例如 NET30 表示约定起算日起 30 天内付款；付款状态表示是否实际付款。"
-            if re.search("付款|账期|net", t)
-            else "",
+            "answer": explain_ans,
         }
 
     db_word = re.search("数据库|全库|全量数据|全部数据", t)
@@ -69,6 +81,24 @@ def parse(text, state=None):
     )
     sum_word = re.search("总金额|总额|合计金额|金额合计|合同金额.{0,4}多少", t)
     current_word = re.search("这些|当前|这批|刚才|上面", t)
+    group_by = None
+    if re.search("按部门|分部门|各部门", t):
+        group_by = "department"
+    elif re.search("按年份|按年|分年份|各年份", t):
+        group_by = "year"
+    elif re.search("按账期|按付款条件|分账期|各账期", t):
+        group_by = "terms"
+    if group_by:
+        scope = "database" if (db_word or not state.get("result_id")) else "current_result"
+        if current_word and state.get("result_id") and not db_word:
+            scope = "current_result"
+        return {
+            **out,
+            "action": "aggregate",
+            "metric": "sum_amount" if (sum_word or "金额" in t) else "count",
+            "scope": scope,
+            "group_by": group_by,
+        }
     bare_db = re.fullmatch(
         r"(?:我说|我是说|就是|指的是|问的是)?\s*(?:数据库|全库|全量|全部数据|全部合同)(?:里|的)?[?？。!！]*",
         t,
@@ -236,6 +266,14 @@ def reconcile(delta, text, state=None):
         out["action"] = rule["action"]
         out["metric"] = rule.get("metric")
         out["scope"] = rule.get("scope")
+        if rule["action"] == "aggregate":
+            gb = rule.get("group_by") or delta.get("group_by")
+            if gb:
+                out["group_by"] = gb
+            else:
+                out.pop("group_by", None)
+        else:
+            out.pop("group_by", None)
         out["patch"] = {}
         out["clear"] = []
         out["replace"] = False
@@ -258,6 +296,9 @@ def reconcile(delta, text, state=None):
         clear = list(rule["clear"])
         for key in _affected(clear):
             patch.pop(key, None)
+        if not re.search(r"金额|价款|总额|万|亿|元|块", text):
+            patch.pop("min_cents", None)
+            patch.pop("max_cents", None)
         patch.update(rule["patch"])
 
         explicit_amount_clear = bool(
@@ -303,8 +344,12 @@ def merge(current, task):
         values = sorted(set(patch["years"]))
         if task.get("append"):
             values = sorted(set(result.get("years", [])) | set(values))
-        excluded = set(result.get("exclude_years", []))
-        values = [x for x in values if x not in excluded]
+        if "exclude_years" in result:
+            remaining_excl = [x for x in result["exclude_years"] if x not in values]
+            if remaining_excl:
+                result["exclude_years"] = remaining_excl
+            else:
+                result.pop("exclude_years", None)
         if values:
             result["years"] = values
         else:
@@ -324,6 +369,14 @@ def merge(current, task):
 
     if "department" in patch:
         result["department"] = patch["department"]
+        if "exclude_departments" in result:
+            remaining_excl = [
+                x for x in result["exclude_departments"] if x != patch["department"]
+            ]
+            if remaining_excl:
+                result["exclude_departments"] = remaining_excl
+            else:
+                result.pop("exclude_departments", None)
     if "exclude_departments" in patch:
         excluded = list(
             dict.fromkeys(

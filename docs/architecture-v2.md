@@ -1,6 +1,6 @@
 # ContractMind V2 总架构图
 
-> 橙色虚线框表示 V2 新增或重构的链路；灰色实线框是首版已有组件或基础设施；绿色表示数据存储。此图与当前 V2 代码实现一致；其余企业级扩展能力见 ARCHITECTURE.md 的目标规划。
+> 琥珀色实线框表示 V2 已新增/重构并落地的链路；灰色实线框是首版已有组件或基础设施；绿色表示数据存储。此图与当前 V2 代码实现一致；其余企业级演进能力（如精排、Celery、MinIO、SSO、RBAC、Langfuse）见 ARCHITECTURE.md。
 
 ```mermaid
 flowchart TB
@@ -90,11 +90,11 @@ flowchart TB
     ANS -.->|"可选润色，不改数字"| MODEL
 
     classDef existing fill:#f1f5f9,stroke:#64748b,color:#0f172a;
-    classDef planned fill:#fff7ed,stroke:#d97706,stroke-width:1.5px,stroke-dasharray:5 3,color:#7c2d12;
+    classDef v2impl fill:#fffbeb,stroke:#d97706,stroke-width:1.5px,color:#78350f;
     classDef store fill:#ecfdf5,stroke:#059669,color:#064e3b;
 
     class U,UI,API,CTX,STATE,SNAP,MEM,RET,EXE,DSL,EXP,SAVE,MODEL,BGE existing;
-    class NORM,HYQE,HYDE,CONF,INTENT,GATE,PEND,REF,AGG,RULEQ,ANS,VALID planned;
+    class NORM,HYQE,HYDE,CONF,INTENT,GATE,PEND,REF,AGG,RULEQ,ANS,VALID v2impl;
     class PG,KB,REDIS,FILE store;
 ```
 

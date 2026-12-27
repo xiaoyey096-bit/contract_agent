@@ -1,24 +1,25 @@
+import json
+import logging
 import os
 import re
+import time
+from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
 
 from app import context, db, model
 from app.export import export
-from app.query import aggregate_database, query
+from app.query import aggregate_database, group_aggregate, query
 from app.retrieval import retrieve
 from app.state import merge, parse, reconcile
+
+logger = logging.getLogger("contractmind.graph")
 
 EXPORT_FAST = re.compile(
     r"(?:请|帮我|请帮我)?\s*(?:"
     r"(?:把|将)?(?:这些|刚才的|刚才那些|当前|上面这批)?(?:合同|结果|数据|合同明细)?导出"
     r"|导出(?:这些|刚才的|刚才那些|当前|上面这批)?(?:合同|结果|数据|合同明细)?"
     r")(?:来|出来)?(?:为|成)?\s*(?:csv|excel|xlsx)?[。！! ]*",
-    re.IGNORECASE,
-)
-STRUCTURED_HINTS = re.compile(
-    r"20\d{2}|\d|万|销售部|采购部|技术部|财务部|net|账期|年份|部门|金额|编号|名称|付款条件|"
-    r"数据库|全库|全量|统计|数量|总金额|总额|所有|全部|当前|这些",
     re.IGNORECASE,
 )
 
@@ -59,7 +60,11 @@ def recall(x):
             x["trace"]["rewritten"] = text
             x["trace"]["rewrite"] = "fallback"
     hits = retrieve(query_text)
-    if x["online"] and hits.get("weak") and not STRUCTURED_HINTS.search(query_text):
+    if (
+        x["online"]
+        and hits.get("weak")
+        and parse(text, s)["action"] not in ("reset", "refuse", "export")
+    ):
         try:
             hypothetical = model.hyde(context.hyde_request(query_text))
             x["trace"]["model_calls"] += 1
@@ -207,7 +212,45 @@ def answer_aggregate(x):
     d = x["delta"]
     metric = d.get("metric") or "count"
     scope = d.get("scope") or "ambiguous"
+    gb = d.get("group_by")
     has_current = bool(s.get("result_id"))
+    if gb:
+        target_scope = (
+            "current_result"
+            if (scope in ("current_result", "both") and has_current)
+            else "database"
+        )
+        if scope == "ambiguous":
+            target_scope = "current_result" if has_current else "database"
+        groups = group_aggregate(x["sid"], s, gb, target_scope)
+        label_map = {"department": "部门", "year": "年份", "terms": "账期"}
+        scope_label = "当前筛选结果" if target_scope == "current_result" else "数据库全量"
+        if not groups:
+            reply = f"{scope_label}暂无匹配合同，无法按{label_map[gb]}分组统计。"
+        else:
+            lines = [
+                f"按{label_map[gb]}分组统计（{scope_label}）："
+            ]
+            for item in groups:
+                key_label = f"{item['key']} 年" if gb == "year" else item["key"]
+                lines.append(
+                    f"- {key_label}：{item['total']} 份，合计 ¥{item['amount_cents'] / 100:,.2f}"
+                )
+            reply = "\n".join(lines)
+        x["reply"] = reply
+        x["answer"] = {
+            "kind": "group_aggregate",
+            "group_by": gb,
+            "scope": target_scope,
+            "groups": groups,
+        }
+        s["last_task"] = {
+            "action": "aggregate",
+            "metric": metric,
+            "scope": target_scope,
+            "group_by": gb,
+        }
+        return
     if scope == "ambiguous":
         scope = (
             ("both" if has_current else "database")
@@ -298,14 +341,21 @@ graph = g.compile()
 def turn(sid, text, online=None):
     if online is None:
         online = os.getenv("LLM_MODE", "offline") == "online"
+    request_id = uuid4().hex[:12]
+    started = time.perf_counter()
+    model.reset_usage()
     s = db.load_state(sid)
     s.setdefault("last_task", None)
     text = text.strip()
     trace = {
+        "request_id": request_id,
         "mode": "DeepSeek" if online else "离线规则",
         "tokens": 0,
+        "budget": model.BUDGET,
+        "usage": model.get_usage(),
         "window": 0,
         "model_calls": 0,
+        "elapsed_ms": 0,
         "fields": [],
         "rules": [],
         "nodes": [],
@@ -315,12 +365,13 @@ def turn(sid, text, online=None):
         "action": "",
     }
     answer = None
+    timestamp = ""
     try:
         if not text or len(text.encode()) > 6000:
             raise ValueError("请提供有效问题，最多 6000 字节")
         x = graph.invoke(dict(sid=sid, state=s, text=text, online=online, trace=trace))
         reply = x["reply"]
-        db.save(sid, s, text, reply)
+        timestamp = db.save(sid, s, text, reply)
         status = "pending" if s.get("pending") else "ok"
         url = x.get("download")
         answer = x.get("answer")
@@ -330,10 +381,35 @@ def turn(sid, text, online=None):
         status = "error"
         reply = str(exc)
         url = None
-    trace.update(summary=s["summary"], cursor=s["cursor"])
+    elapsed_ms = int((time.perf_counter() - started) * 1000)
+    usage = model.get_usage()
+    trace.update(
+        summary=s["summary"],
+        cursor=s["cursor"],
+        usage=usage,
+        elapsed_ms=elapsed_ms,
+    )
+    logger.info(
+        json.dumps(
+            {
+                "event": "chat_turn",
+                "request_id": request_id,
+                "sid": sid[:8],
+                "status": status,
+                "action": trace.get("action"),
+                "model_calls": trace.get("model_calls"),
+                "tokens": trace.get("tokens"),
+                "usage": usage,
+                "elapsed_ms": elapsed_ms,
+                "nodes": trace.get("nodes"),
+            },
+            ensure_ascii=False,
+        )
+    )
     return {
         "status": status,
         "reply": reply,
+        "timestamp": timestamp,
         "download": url,
         "answer": answer,
         "trace": trace,

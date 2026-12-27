@@ -32,7 +32,7 @@ def safe(value):
 
 def export(sid, state, fmt):
     rid = state["result_id"]
-    if state["pending"] or not state["filters"] or not rid or not state["total"]:
+    if state["pending"] or not rid or not state["total"]:
         raise ValueError("请先筛选出非空合同结果")
     records = rows(sid, rid)["rows"]
     if len(records) != state["total"] or len(records) > 1000:

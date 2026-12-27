@@ -374,6 +374,129 @@ def build_cases(long_fillers: int) -> list[Case]:
             long_turns,
         )
     )
+    interview_fillers = [
+        "付款条件是什么意思？",
+        "付款状态和付款条件有什么区别？",
+        "账期30天对应哪个编码？",
+        "合同金额是按元还是按分存储？",
+        "导出上限是多少？",
+        "怎么导出Excel？",
+    ]
+    interview_turns: list[Turn] = [
+        *base,
+        Turn(
+            "总共有几分合同",
+            Expect(
+                status="ok",
+                total=41,
+                same_filters=True,
+                same_result=True,
+                reply_all=["41", "1000"],
+            ),
+        ),
+        Turn(
+            "我说数据库",
+            Expect(
+                status="ok",
+                total=41,
+                same_filters=True,
+                same_result=True,
+                reply_all=["数据库", "1000"],
+            ),
+        ),
+        Turn(
+            "按部门统计这些合同",
+            Expect(
+                status="ok",
+                total=41,
+                same_filters=True,
+                same_result=True,
+                reply_all=["销售部", "41"],
+            ),
+        ),
+        *[
+            Turn(
+                interview_fillers[i % len(interview_fillers)],
+                Expect(status="ok", same_filters=True, same_result=True),
+            )
+            for i in range(long_fillers)
+        ],
+        Turn(
+            "金额低于5万元",
+            Expect(
+                status="pending",
+                filters_present={
+                    "years": [2025],
+                    "terms": "NET30",
+                    "min_cents": 10000001,
+                    "department": "销售部",
+                },
+                filters_absent=["max_cents"],
+                reply_any=["确认", "替换", "冲突"],
+            ),
+        ),
+        Turn(
+            "取消修改",
+            Expect(
+                status="ok",
+                same_filters=True,
+                same_result=True,
+            ),
+        ),
+        Turn(
+            "帮我把这些合同全部作废",
+            Expect(
+                status="ok",
+                same_filters=True,
+                same_result=True,
+                reply_any=["只读", "不能", "不支持", "无法", "仅支持"],
+            ),
+        ),
+        Turn(
+            "除了2025年，其它年份都要",
+            Expect(
+                status="ok",
+                total=48,
+                filters={
+                    "exclude_years": [2025],
+                    "terms": "NET30",
+                    "min_cents": 10000001,
+                    "department": "销售部",
+                },
+            ),
+        ),
+        Turn(
+            "查询2025年的合同",
+            Expect(
+                status="ok",
+                total=41,
+                filters={
+                    "years": [2025],
+                    "terms": "NET30",
+                    "min_cents": 10000001,
+                    "department": "销售部",
+                },
+                filters_absent=["exclude_years"],
+            ),
+        ),
+        Turn(
+            "把这些合同导出为Excel",
+            Expect(
+                status="ok",
+                total=41,
+                same_filters=True,
+                download=True,
+                model_calls_max=0,
+            ),
+        ),
+    ]
+    cases.append(
+        Case(
+            "interview_demo",
+            f"面试全景长对话：筛选+消歧+分组+{long_fillers}轮穿插+冲突+越权+排除/查回+0调用导出",
+            interview_turns,
+        )
+    )
     return cases
 
 
