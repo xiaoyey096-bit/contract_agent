@@ -1,12 +1,14 @@
 import { computed, reactive, ref } from 'vue'
 
 interface Filters {
-  years?: number[]; terms?: string; department?: string; min_cents?: number; max_cents?: number
+  years?: number[]; exclude_years?: number[]; terms?: string; department?: string
+  exclude_departments?: string[]; min_cents?: number; max_cents?: number
 }
 interface Answer {
   reply:string; status:'ok'|'pending'|'error'; filters:Filters; result_id:string|null
   total:number; amount_cents:number; download:string|null
-  trace:{ model_calls:number; mode:string; tokens:number; window:number; cursor:number; fields:string[]; rules:string[]; nodes:string[]; summary:string }
+  answer?:{kind:string; metric?:string; scope?:string; current_result?:number; database?:number; total?:number; result_id?:string} | null
+  trace:{ model_calls:number; mode:string; tokens:number; window:number; cursor:number; fields:string[]; rules:string[]; nodes:string[]; summary:string; rewritten?:string; action?:string; candidates?:string[]; hyde?:boolean }
 }
 interface Row {
   id:number; code:string; name:string; year:number; terms:string; department:string; amount_cents:number
@@ -19,7 +21,10 @@ interface Session {
 export const steps = ['查询2025年的合同','只看30天账期','金额超过10万元','只要销售部']
 export const money = (n:number) => (n/100).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})
 export function labels(f:Filters={}) {
-  return [f.years?.map(y=>`${y} 年`).join('、'),f.terms,f.department,
+  return [f.years?.length && f.years.map(y=>`${y} 年`).join('、'),
+    f.exclude_years?.length && `排除 ${f.exclude_years.map(y=>`${y} 年`).join('、')}`,
+    f.terms,f.department,
+    f.exclude_departments?.length && `排除 ${f.exclude_departments.join('、')}`,
     f.min_cents!=null && `金额 ≥ ¥${money(f.min_cents)}`,
     f.max_cents!=null && `金额 ≤ ¥${money(f.max_cents)}`].filter(Boolean)
 }

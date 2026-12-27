@@ -1,6 +1,6 @@
 # ContractMind V2 总架构图
 
-> 橙色虚线框表示 V2 新增或重构的链路；灰色实线框是首版已有组件或基础设施；绿色表示数据存储。此图是第二版目标架构，尚未实现的部分不作为当前能力。
+> 橙色虚线框表示 V2 新增或重构的链路；灰色实线框是首版已有组件或基础设施；绿色表示数据存储。此图与当前 V2 代码实现一致；其余企业级扩展能力见 ARCHITECTURE.md 的目标规划。
 
 ```mermaid
 flowchart TB
@@ -29,7 +29,7 @@ flowchart TB
     subgraph ROUTING["③ 意图与规则"]
         INTENT["意图与范围判定<br/>Action / Metric / Scope / Patch"]
         GATE{"规则闸门<br/>冲突 / 歧义 / 权限"}
-        PEND["挂起 pending<br/>等待确认或澄清"]
+        PEND["挂起 pending<br/>金额冲突等待确认"]
         REF["拒绝<br/>说明只读边界"]
     end
 
@@ -63,7 +63,7 @@ flowchart TB
 
     INTENT --> GATE
     GATE -->|"歧义：两个口径都说明"| ANS
-    GATE -->|"待确认 / 待澄清"| PEND --> API
+    GATE -->|"金额冲突待确认"| PEND --> API
     GATE -->|"写操作或越权"| REF --> API
     GATE -->|"校验通过"| EXE
 
