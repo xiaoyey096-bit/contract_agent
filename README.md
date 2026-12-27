@@ -37,6 +37,8 @@ flowchart LR
   D[(PostgreSQL 模拟合同)] --> U
 ```
 
+第二版目标架构（含 HyQE、可选 HyDE、意图/范围判定、规则闸门和事实校验）见 [docs/architecture-v2.md](docs/architecture-v2.md)。
+
 ## 目录
 
 ```text
