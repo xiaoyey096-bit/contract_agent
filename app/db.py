@@ -47,6 +47,7 @@ def create():
                         result_id=None,
                         total=0,
                         amount_cents=0,
+                        last_task=None,
                     )
                 ),
             ),

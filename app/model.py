@@ -1,4 +1,4 @@
-"""Strict JSON adapter. The public request never contains credentials or configuration."""
+"""Strict model adapter for ContractMind V2. Credentials never enter public data."""
 
 import ast
 import json
@@ -10,16 +10,39 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 BUDGET = 32768 - 4096 - 2048
-FieldName = Literal["years", "terms", "department", "min_cents", "max_cents"]
+Department = Literal["销售部", "采购部", "技术部", "财务部"]
+FieldName = Literal[
+    "years",
+    "exclude_years",
+    "terms",
+    "department",
+    "exclude_departments",
+    "min_cents",
+    "max_cents",
+]
+Action = Literal[
+    "filter_query", "aggregate", "explain", "export", "reset", "clarify", "refuse"
+]
 
 
 class Patch(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     years: list[int] = Field(default_factory=list, min_length=1)
+    exclude_years: list[int] = Field(default_factory=list, min_length=1)
     terms: Literal["NET30", "NET60", "PREPAID"] = "NET30"
-    department: Literal["销售部", "采购部", "技术部", "财务部"] = "销售部"
+    department: Department = "销售部"
+    exclude_departments: list[Department] = Field(default_factory=list, min_length=1)
     min_cents: int = 0
     max_cents: int = 0
+
+    @field_validator("years", "exclude_years", mode="before")
+    @classmethod
+    def normalize_year_list(cls, value):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return [value]
+        if isinstance(value, str) and value.isdigit():
+            return [int(value)]
+        return value
 
     @field_validator("terms", "department", mode="before")
     @classmethod
@@ -32,33 +55,89 @@ class Patch(BaseModel):
             return value.strip()
         return value
 
+    @field_validator("exclude_departments", mode="before")
+    @classmethod
+    def normalize_department_list(cls, value):
+        if isinstance(value, str):
+            return [value.strip()]
+        if isinstance(value, list):
+            return [x.strip() if isinstance(x, str) else x for x in value]
+        return value
 
-class Delta(BaseModel):
+
+class TaskSpec(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    intent: Literal["query", "count", "explain", "export", "reset", "unknown"]
+    action: Action
+    metric: Literal["count", "sum_amount"] | None
+    scope: Literal["current_result", "database", "both", "ambiguous"] | None
     patch: Patch
-    remove: list[FieldName]
+    clear: list[FieldName]
     replace: bool
     append: bool
     answer: str
 
-    @field_validator("intent", mode="before")
+    @field_validator("action", mode="before")
     @classmethod
-    def normalize_intent(cls, value):
+    def normalize_action(cls, value):
         aliases = {
-            "查询": "query",
-            "修改": "query",
-            "追加": "query",
-            "筛选": "query",
-            "计数": "count",
-            "统计": "count",
+            "query": "filter_query",
+            "filter": "filter_query",
+            "查询": "filter_query",
+            "修改": "filter_query",
+            "追加": "filter_query",
+            "筛选": "filter_query",
+            "count": "aggregate",
+            "统计": "aggregate",
+            "计数": "aggregate",
             "解释": "explain",
             "知识问答": "explain",
             "导出": "export",
             "重置": "reset",
             "清空": "reset",
-            "未知": "unknown",
-            "澄清": "unknown",
+            "澄清": "clarify",
+            "unknown": "clarify",
+            "未知": "clarify",
+            "拒绝": "refuse",
+        }
+        return aliases.get(value, value)
+
+    @field_validator("metric", mode="before")
+    @classmethod
+    def normalize_metric(cls, value):
+        aliases = {
+            "数量": "count",
+            "份数": "count",
+            "计数": "count",
+            "总金额": "sum_amount",
+            "金额合计": "sum_amount",
+            "sum": "sum_amount",
+            "amount": "sum_amount",
+        }
+        return aliases.get(value, value)
+
+    @field_validator("scope", mode="before")
+    @classmethod
+    def normalize_scope(cls, value):
+        aliases = {
+            "current": "current_result",
+            "current_result": "current_result",
+            "当前": "current_result",
+            "当前结果": "current_result",
+            "当前筛选": "current_result",
+            "database": "database",
+            "all": "database",
+            "all_database": "database",
+            "数据库": "database",
+            "全库": "database",
+            "全量": "database",
+            "全部": "database",
+            "both": "both",
+            "两者": "both",
+            "两个都": "both",
+            "全部口径": "both",
+            "ambiguous": "ambiguous",
+            "unknown": "ambiguous",
+            "不明确": "ambiguous",
         }
         return aliases.get(value, value)
 
@@ -68,7 +147,6 @@ def encode(data: object) -> bytes:
 
 
 def request(system: str, data: dict) -> dict:
-    # Reserve 128 serialized bytes for the private model identifier, even offline.
     return {
         "model": "_" * 128,
         "temperature": 0,
@@ -134,22 +212,148 @@ def _chat(request: dict) -> dict:
     raise ValueError("模型调用失败")
 
 
+def _normalize_raw(raw: dict) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("模型返回不是对象")
+    data = dict(raw)
+    action = data.get("action")
+    if action in ("count", "计数", "统计"):
+        data["action"] = "aggregate"
+        if not data.get("metric"):
+            data["metric"] = "count"
+    data.setdefault("metric", None)
+    data.setdefault("scope", None)
+    if data.get("metric") is None:
+        data["metric"] = None
+    if data.get("scope") is None:
+        data["scope"] = None
+    data.setdefault("answer", "")
+    if data.get("answer") is None:
+        data["answer"] = ""
+    data["replace"] = bool(data.get("replace", False))
+    data["append"] = bool(data.get("append", False))
+
+    patch = data.get("patch")
+    if patch is None:
+        patch = {}
+    if isinstance(patch, dict):
+        patch = {
+            k: v for k, v in patch.items() if v is not None and v != "" and v != []
+        }
+    data["patch"] = patch
+
+    clear = data.get("clear")
+    if clear is None:
+        clear = []
+    if isinstance(clear, str):
+        clear = [clear]
+    if isinstance(clear, list):
+        expanded = []
+        aliases = {
+            "year": "years",
+            "年份": "years",
+            "dept": "department",
+            "部门": "department",
+            "amount": ["min_cents", "max_cents"],
+            "金额": ["min_cents", "max_cents"],
+            "term": "terms",
+            "账期": "terms",
+        }
+        for item in clear:
+            mapped = aliases.get(item, item)
+            if isinstance(mapped, list):
+                expanded.extend(mapped)
+            else:
+                expanded.append(mapped)
+        clear = expanded
+    data["clear"] = clear
+    return data
+
+
 def extract(request: dict) -> dict:
     try:
-        delta = Delta.model_validate(_chat(request))
-        fields = delta.patch.model_fields_set
-        if (
-            fields.intersection(delta.remove)
-            or (delta.answer and delta.intent != "explain")
-            or (delta.append and "years" not in fields)
-            or (delta.replace and not fields.intersection({"min_cents", "max_cents"}))
-            or (
-                delta.intent in {"explain", "reset", "unknown"}
-                and (fields or delta.remove)
-            )
-        ):
-            raise ValueError
-        return delta.model_dump(exclude_unset=True)
+        raw = _normalize_raw(_chat(request))
+        task = TaskSpec.model_validate(raw)
+        action = task.action
+        patch = task.patch.model_dump(exclude_unset=True, exclude_none=True)
+        clear = list(dict.fromkeys(task.clear))
+        metric, scope = task.metric, task.scope
+
+        if action == "aggregate":
+            if metric is None:
+                raise ValueError
+        else:
+            metric, scope = None, None
+
+        if action in ("explain", "clarify", "refuse", "reset"):
+            patch, clear = {}, []
+            task.replace = task.append = False
+        if action == "explain" and not task.answer.strip():
+            pass
+        if action in ("filter_query", "export", "aggregate", "reset"):
+            task.answer = ""
+
+        has_amount = bool({"min_cents", "max_cents"}.intersection(patch))
+        has_amount_clear = bool({"min_cents", "max_cents"}.intersection(clear))
+        if not has_amount and not has_amount_clear:
+            task.replace = False
+        if "years" not in patch:
+            task.append = False
+        return {
+            "action": action,
+            "metric": metric,
+            "scope": scope,
+            "patch": patch,
+            "clear": clear,
+            "replace": task.replace,
+            "append": task.append,
+            "answer": task.answer,
+        }
     except Exception:
         pass
-    raise ValueError("模型调用或增量校验失败")
+    raise ValueError("模型调用或结构化校验失败")
+
+
+def rewrite(request: dict) -> dict:
+    try:
+        raw = _chat(request)
+        query = (
+            raw.get("canonical_query") or raw.get("rewritten_query") or raw.get("query")
+        )
+        if not isinstance(query, str) or not query.strip() or len(query) > 500:
+            raise ValueError
+        candidates = raw.get("candidates") or [query]
+        if not isinstance(candidates, list):
+            raise ValueError
+        clean = [
+            item.strip()
+            for item in candidates
+            if isinstance(item, str) and item.strip()
+        ][:3]
+        if not clean:
+            clean = [query.strip()]
+        note = raw.get("note", "")
+        return {
+            "canonical_query": query.strip(),
+            "candidates": clean,
+            "note": note[:200] if isinstance(note, str) else "",
+        }
+    except Exception:
+        pass
+    raise ValueError("查询改写失败")
+
+
+def hyde(request: dict) -> str:
+    try:
+        raw = _chat(request)
+        document = (
+            raw.get("description")
+            or raw.get("hypothetical_document")
+            or raw.get("document")
+        )
+        if not isinstance(document, str) or not document.strip() or len(document) > 500:
+            raise ValueError
+        return document.strip()
+    except Exception:
+        pass
+    raise ValueError("HyDE 召回扩写失败")

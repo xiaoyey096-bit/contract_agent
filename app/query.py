@@ -19,9 +19,13 @@ def query(sid, state):
     stmt = select(cols.id, cols.amount_cents).order_by(cols.id)
     if "years" in f:
         stmt = stmt.where(cols.year.in_(f["years"]))
+    if "exclude_years" in f:
+        stmt = stmt.where(cols.year.not_in(f["exclude_years"]))
     for k in ("department", "terms"):
         if k in f:
             stmt = stmt.where(cols[k] == f[k])
+    if "exclude_departments" in f:
+        stmt = stmt.where(cols.department.not_in(f["exclude_departments"]))
     if "min_cents" in f:
         stmt = stmt.where(cols.amount_cents >= f["min_cents"])
     if "max_cents" in f:
@@ -40,6 +44,14 @@ def query(sid, state):
     )
 
 
+def aggregate_database():
+    with engine.connect() as c:
+        total, amount = c.execute(
+            text("select count(*), coalesce(sum(amount_cents), 0) from contracts")
+        ).one()
+    return dict(total=int(total), amount_cents=int(amount))
+
+
 def rows(sid, rid, page=None):
     with engine.connect() as c:
         ids = c.scalar(
@@ -49,6 +61,8 @@ def rows(sid, rid, page=None):
         if ids is None:
             raise ValueError("快照不可用或已过期，请重新查询")
         subset = ids if page is None else ids[(page - 1) * 20 : page * 20]
+        if not subset:
+            return dict(rows=[], total=len(ids))
         data = [
             dict(item)
             for item in c.execute(

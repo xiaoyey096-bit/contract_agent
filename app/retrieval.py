@@ -117,7 +117,8 @@ def rank(query, rows, dense):
         for pos, k in enumerate(candidates, 1):
             fused[k] += weight / (60 + pos)
     by_id = {r.code: r for r in rows}
-    return [by_id[k] for k, v in fused.most_common()]
+    strong = any(exact.values())
+    return [by_id[k] for k, v in fused.most_common()], strong
 
 
 @lru_cache(256)
@@ -136,11 +137,14 @@ def retrieve(text: str):
             if not dense:
                 raise ValueError("请先建立本地知识索引")
             result[kind] = rank(text, [r for r in rows if r.kind == kind], dense)
-    fields = result["field"][:8]
+    field_rows, field_strong = result["field"]
+    rule_rows, rule_strong = result["rule"]
+    fields = field_rows[:8]
     return dict(
         fields=[r.code for r in fields],
         definitions=[r.code + ": " + r.description for r in fields],
-        rules=[r.description for r in result["rule"][:5]],
+        rules=[r.description for r in rule_rows[:5]],
+        weak=not (field_strong or rule_strong),
     )
 
 

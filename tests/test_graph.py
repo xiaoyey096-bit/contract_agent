@@ -9,16 +9,18 @@ def test_patch():
     )
     assert merge(f, parse("2024年的也要"))["years"] == [2024, 2025]
     assert "min_cents" not in merge(f, parse("不限制金额了"))
-    assert parse("只看45天账期")["intent"] == "unknown"
+    assert parse("只看45天账期")["action"] == "clarify"
 
 
 def test_reconcile_overrides_model_arithmetic():
     from app.state import reconcile
 
     delta = {
-        "intent": "query",
+        "action": "filter_query",
+        "metric": None,
+        "scope": None,
         "patch": {"min_cents": 1000001, "terms": "NET30"},
-        "remove": [],
+        "clear": [],
         "replace": False,
         "append": False,
         "answer": "",

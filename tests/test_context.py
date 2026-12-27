@@ -72,14 +72,16 @@ def test_budget_includes_template_and_escaping():
 
 
 def test_strict_delta(monkeypatch):
-    result = dict(
-        intent="query",
-        patch={"min_cents": 10000001},
-        remove=[],
-        replace=False,
-        append=False,
-        answer="",
-    )
+    result = {
+        "action": "filter_query",
+        "metric": None,
+        "scope": None,
+        "patch": {"min_cents": 10000001},
+        "clear": [],
+        "replace": False,
+        "append": False,
+        "answer": "",
+    }
     monkeypatch.setattr(model, "_chat", lambda r: result)
     assert model.extract({}) == result
     for patch in [
@@ -96,9 +98,11 @@ def test_strict_delta(monkeypatch):
 
 def test_singleton_enum_list_is_normalized(monkeypatch):
     result = {
-        "intent": "query",
+        "action": "filter_query",
+        "metric": None,
+        "scope": None,
         "patch": {"terms": ["net30"], "department": ["销售部"]},
-        "remove": [],
+        "clear": [],
         "replace": False,
         "append": False,
         "answer": "",
@@ -107,14 +111,56 @@ def test_singleton_enum_list_is_normalized(monkeypatch):
     assert model.extract({})["patch"] == {"terms": "NET30", "department": "销售部"}
 
 
-def test_chinese_intent_synonym_is_normalized(monkeypatch):
+def test_chinese_action_synonym_is_normalized(monkeypatch):
     result = {
-        "intent": "修改",
-        "patch": {"department": "销售部"},
-        "remove": [],
+        "action": "聚合",
+        "metric": "总金额",
+        "scope": "当前筛选",
+        "patch": {},
+        "clear": [],
         "replace": False,
         "append": False,
         "answer": "",
     }
+    result["action"] = "统计"
     monkeypatch.setattr(model, "_chat", lambda r: result)
-    assert model.extract({})["intent"] == "query"
+    parsed = model.extract({})
+    assert (parsed["action"], parsed["metric"], parsed["scope"]) == (
+        "aggregate",
+        "sum_amount",
+        "current_result",
+    )
+
+
+def test_rewrite_and_hyde_outputs(monkeypatch):
+    monkeypatch.setattr(
+        model,
+        "_chat",
+        lambda r: {
+            "canonical_query": "数据库全量有多少份合同",
+            "candidates": ["数据库全量合同数量"],
+        },
+    )
+    assert model.rewrite({})["canonical_query"] == "数据库全量有多少份合同"
+    monkeypatch.setattr(model, "_chat", lambda r: {"description": "假设是预付款合同"})
+    assert model.hyde({}) == "假设是预付款合同"
+
+
+def test_task_spec_scope_normalization(monkeypatch):
+    raw = {
+        "action": "aggregate",
+        "metric": "数量",
+        "scope": "全库",
+        "patch": {},
+        "clear": [],
+        "replace": False,
+        "append": False,
+        "answer": "",
+    }
+    monkeypatch.setattr(model, "_chat", lambda r: raw)
+    out = model.extract({})
+    assert (out["action"], out["metric"], out["scope"]) == (
+        "aggregate",
+        "count",
+        "database",
+    )
