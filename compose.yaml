@@ -1,0 +1,26 @@
+name: contract-agent
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: contract_agent
+      POSTGRES_USER: contract_user
+      POSTGRES_PASSWORD: ${DB_SECRET:?Run bootstrap.py first}
+    ports: ['127.0.0.1:5433:5432']
+    volumes: ['./runtime/pg:/var/lib/postgresql/data']
+    healthcheck:
+      test: ['CMD','pg_isready','-U','contract_user','-d','contract_agent']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  cache:
+    image: redis:7-alpine
+    ports: ['127.0.0.1:6380:6379']
+    command: ['redis-server','--requirepass','${CACHE_SECRET:?Run bootstrap.py first}','--save','']
+    healthcheck:
+      test: ['CMD-SHELL','redis-cli -a "$${REDISCLI_AUTH}" ping | grep PONG']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    environment:
+      REDISCLI_AUTH: ${CACHE_SECRET:?Run bootstrap.py first}
