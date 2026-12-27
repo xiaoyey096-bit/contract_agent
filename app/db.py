@@ -1,8 +1,9 @@
 import json
 from pathlib import Path
 from uuid import uuid4
+
 from redis import Redis, RedisError
-from sqlalchemy import create_engine, text, URL
+from sqlalchemy import URL, create_engine, text
 
 ROOT = Path(__file__).resolve().parents[1]
 config = dict(

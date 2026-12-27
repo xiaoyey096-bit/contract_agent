@@ -1,5 +1,7 @@
 from random import Random
+
 from sqlalchemy import text
+
 from app.db import engine
 
 schema = """
@@ -23,8 +25,45 @@ def knowledge():
         name="合同名称 标题",
     ).items():
         yield key, "field", desc.split()[0], desc.split()
-    for domain in "客户 供应商 发票 付款计划 履约 验收 交付 审批 项目 采购订单 变更 归档 质保 结算".split():
-        for item in "编号 名称 类别 状态 地区 负责人 联系人 联系电话 通知方式 登记日期 修改日期 生效日期 截止日期 备注 来源 分类标签 版本 创建人 地址 附件 摘要".split():
+    for domain in [
+        "客户",
+        "供应商",
+        "发票",
+        "付款计划",
+        "履约",
+        "验收",
+        "交付",
+        "审批",
+        "项目",
+        "采购订单",
+        "变更",
+        "归档",
+        "质保",
+        "结算",
+    ]:
+        for item in [
+            "编号",
+            "名称",
+            "类别",
+            "状态",
+            "地区",
+            "负责人",
+            "联系人",
+            "联系电话",
+            "通知方式",
+            "登记日期",
+            "修改日期",
+            "生效日期",
+            "截止日期",
+            "备注",
+            "来源",
+            "分类标签",
+            "版本",
+            "创建人",
+            "地址",
+            "附件",
+            "摘要",
+        ]:
             yield (
                 domain + item,
                 "field",
@@ -43,10 +82,30 @@ def knowledge():
         ]
     ):
         yield f"r{i}", "rule", desc, alias.split()
-    for (
-        domain
-    ) in "发票 履约 验收 客户 项目 审批 变更 归档 质保 结算 交付 供应商".split():
-        for rule in "编号不可重复 名称不能为空 状态按最新记录展示 地区按登记口径统计 负责人变更须留痕 日期使用北京时间 附件不参与统计 联系方式默认脱敏".split():
+    for domain in [
+        "发票",
+        "履约",
+        "验收",
+        "客户",
+        "项目",
+        "审批",
+        "变更",
+        "归档",
+        "质保",
+        "结算",
+        "交付",
+        "供应商",
+    ]:
+        for rule in [
+            "编号不可重复",
+            "名称不能为空",
+            "状态按最新记录展示",
+            "地区按登记口径统计",
+            "负责人变更须留痕",
+            "日期使用北京时间",
+            "附件不参与统计",
+            "联系方式默认脱敏",
+        ]:
             yield domain + rule, "rule", domain + rule, [domain, domain + rule[:2]]
 
 
